@@ -1,0 +1,518 @@
+- SentScript v3.9 — Arsenal | Hold E/RMB Aim + Decimal Slider + Fixed Expiry
+-- Identifier: 1222444 | Service: sentscript/Arsenal
+-- PlaceId: 286090429
+
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
+local UserInputService  = game:GetService("UserInputService")
+local TweenService      = game:GetService("TweenService")
+local CoreGui           = game:GetService("CoreGui")
+local Workspace         = game:GetService("Workspace")
+local Lighting          = game:GetService("Lighting")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService       = game:GetService("HttpService")
+
+local LocalPlayer = Players.LocalPlayer
+local parentGui
+pcall(function()
+    parentGui = (gethui and gethui()) or CoreGui
+end)
+if not parentGui then
+    parentGui = CoreGui
+end
+
+if parentGui:FindFirstChild("SentScriptUI") then
+    parentGui.SentScriptUI:Destroy()
+end
+if parentGui:FindFirstChild("SentScriptAuth") then
+    parentGui.SentScriptAuth:Destroy()
+end
+
+local env = getgenv and getgenv() or _G
+if env.SkinPickerCleanup then
+    pcall(env.SkinPickerCleanup)
+    env.SkinPickerCleanup = nil
+end
+
+-- ==================== CONFIG ====================
+local JNKIE_SERVICE      = "sentscript/Arsenal"
+local JNKIE_IDENTIFIER   = "1222444"
+local JNKIE_SCRIPT_TOKEN = "125474"
+local JNKIE_PROVIDER     = "jnkie"
+local KEY_HOURS          = 12
+local KEY_FILE           = "sentscript_key.txt"
+local KEY_LINK           = "https://jnkie.com/get-key/sentscript/Arsenal"
+
+local C = {
+    bg      = Color3.fromRGB(16, 16, 22),
+    panel   = Color3.fromRGB(24, 24, 32),
+    accent  = Color3.fromRGB(138, 92, 255),
+    accent2 = Color3.fromRGB(86, 214, 255),
+    text    = Color3.fromRGB(230, 230, 240),
+    muted   = Color3.fromRGB(120, 120, 140),
+    danger  = Color3.fromRGB(255, 82, 82),
+    success = Color3.fromRGB(82, 255, 128),
+    warning = Color3.fromRGB(255, 200, 82),
+}
+
+-- ==================== HELPERS ====================
+local function new(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props or {}) do o[k] = v end
+    if parent then o.Parent = parent end
+    return o
+end
+local function corner(p, r) return new("UICorner", {CornerRadius = UDim.new(0, r or 8)}, p) end
+local function stroke(p, col, th) return new("UIStroke", {Color = col or C.accent, Thickness = th or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, p) end
+local function gradient(p, c1, c2, rot) return new("UIGradient", {Color = ColorSequence.new(c1, c2), Rotation = rot or 90}, p) end
+local function dumpTable(t, depth)
+    if type(t) ~= "table" then return tostring(t) end
+    depth = depth or 0
+    if depth > 2 then return "{...}" end
+    local parts = {}
+    for k, v in pairs(t) do
+        local vs = type(v) == "table" and dumpTable(v, depth + 1) or tostring(v)
+        table.insert(parts, tostring(k) .. "=" .. vs)
+    end
+    return "{" .. table.concat(parts, ", ") .. "}"
+end
+
+-- ==================== KEY STORAGE ====================
+local SAVED_KEY      = nil
+local KEY_EXPIRES_AT = 0
+local AUTH_GUI       = nil
+
+local function loadKey()
+    if not (readfile and isfile) then return end
+    pcall(function()
+        if isfile(KEY_FILE) then
+            local raw = readfile(KEY_FILE)
+            local k, e = raw:match("^(.-)|(%d+)$")
+            if k and e then
+                SAVED_KEY = k
+                KEY_EXPIRES_AT = tonumber(e) or 0
+            else
+                SAVED_KEY = raw:gsub("%s+", "")
+                KEY_EXPIRES_AT = 0
+            end
+        end
+    end)
+end
+
+local function storeKey(key)
+    SAVED_KEY = key
+    if KEY_EXPIRES_AT == 0 or os.time() >= KEY_EXPIRES_AT then
+        KEY_EXPIRES_AT = os.time() + KEY_HOURS * 3600
+    end
+    if writefile then
+        pcall(function() writefile(KEY_FILE, key .. "|" .. tostring(KEY_EXPIRES_AT)) end)
+    end
+end
+
+local function wipeKey()
+    SAVED_KEY = nil; KEY_EXPIRES_AT = 0
+    if delfile and isfile then pcall(function() if isfile(KEY_FILE) then delfile(KEY_FILE) end end) end
+end
+
+local function keyExpired() return KEY_EXPIRES_AT == 0 or os.time() >= KEY_EXPIRES_AT end
+
+local function timeLeft()
+    if KEY_EXPIRES_AT == 0 then return 0, 0, 0 end
+    local r = KEY_EXPIRES_AT - os.time()
+    if r <= 0 then return 0, 0, 0 end
+    return math.floor(r / 3600), math.floor((r % 3600) / 60), r
+end
+
+-- ==================== JNKIE SDK ====================
+local JunkieSDK  = nil
+local SDK_LOADED = false
+
+local function loadJunkieSDK()
+    if SDK_LOADED then return JunkieSDK end
+    SDK_LOADED = true
+    local ok, result = pcall(function()
+        local sdkSource = game:HttpGet("https://jnkie.com/sdk/library.lua")
+        if type(sdkSource) ~= "string" or #sdkSource < 50 then error("Empty SDK") end
+        local fn = loadstring(sdkSource, "jnkie_sdk")
+        if not fn then error("Compile failed") end
+        local sdk = fn()
+        if not sdk or type(sdk) ~= "table" then error("SDK returned " .. type(sdk)) end
+        sdk.service    = JNKIE_SERVICE
+        sdk.identifier = JNKIE_IDENTIFIER
+        sdk.provider   = JNKIE_PROVIDER
+        sdk.script_id  = JNKIE_SCRIPT_TOKEN
+        warn("[SentScript] SDK configured:")
+        warn("  service    = " .. tostring(sdk.service))
+        warn("  identifier = " .. tostring(sdk.identifier))
+        warn("  provider   = " .. tostring(sdk.provider))
+        warn("  script_id  = " .. tostring(sdk.script_id))
+        return sdk
+    end)
+    if ok and type(result) == "table" then
+        JunkieSDK = result
+        local fns = {}
+        for k, v in pairs(JunkieSDK) do if type(v) == "function" then table.insert(fns, k) end end
+        warn("[SentScript] SDK loaded: " .. table.concat(fns, ", "))
+    else
+        warn("[SentScript] SDK failed: " .. tostring(result))
+        JunkieSDK = nil
+    end
+    return JunkieSDK
+end
+
+-- ==================== VERIFY KEY ====================
+local ERROR_MAP = {
+    KEY_INVALID = "Key invalida", KEY_EXPIRED = "Key expirada",
+    HWID_BANNED = "Dispositivo baneado", KEY_INVALIDATED = "Key revocada",
+    ALREADY_USED = "Key ya usada", HWID_MISMATCH = "Key de otro dispositivo",
+    SERVICE_NOT_FOUND = "Servicio no encontrado", SERVICE_MISMATCH = "Key de otro servicio",
+    IDENTIFIER_NOT_FOUND = "Identifier no valido",
+}
+
+local function verifyKey(key)
+    if not key or #key < 4 then return false, "Key demasiado corta" end
+    local sdk = loadJunkieSDK()
+    if not sdk then return false, "SDK no cargo" end
+    if type(sdk.check_key) ~= "function" then return false, "SDK no tiene check_key" end
+    local ok, result = pcall(sdk.check_key, key)
+    if not ok then
+        local errMsg = tostring(result)
+        warn("[SentScript] check_key exception: " .. errMsg)
+        if errMsg:find("service not set") then return false, "SDK: service no configurado"
+        elseif errMsg:find("identifier") then return false, "SDK: identifier invalido"
+        else return false, "SDK error: " .. errMsg end
+    end
+    warn("[SentScript] check_key result: " .. dumpTable(result))
+    if type(result) ~= "table" then return false, "Respuesta inesperada: " .. tostring(result) end
+    if result.valid == true then
+        local msg = result.message or "Key valida"
+        if msg == "KEY_VALID" then msg = "Key valida"
+        elseif msg == "KEYLESS" then msg = "Modo keyless" end
+        if KEY_EXPIRES_AT == 0 or keyExpired() then
+            KEY_EXPIRES_AT = os.time() + KEY_HOURS * 3600
+        end
+        return true, msg
+    end
+    local errCode = result.error or "UNKNOWN"
+    warn("[SentScript] Key rejected: " .. tostring(errCode))
+    local mapped = ERROR_MAP[errCode]
+    if mapped then return false, mapped end
+    if type(errCode) == "string" then
+        if errCode:find("http 429") then return false, "Rate limited. Espera 60 segundos."
+        elseif errCode:find("http 4") then return false, "Error HTTP: " .. errCode
+        elseif errCode == "ERROR" then return false, "Sin respuesta del servidor" end
+    end
+    return false, "Error: " .. tostring(errCode)
+end
+
+-- ==================== AUTH GUI ====================
+local function showAuthGUI(callback)
+    if AUTH_GUI then AUTH_GUI:Destroy(); AUTH_GUI = nil end
+    AUTH_GUI = new("ScreenGui", {Name = "SentScriptAuth", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling}, parentGui)
+    new("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(0, 0, 0), BackgroundTransparency = 0.35, BorderSizePixel = 0}, AUTH_GUI)
+    local win = new("Frame", {Size = UDim2.fromOffset(400, 340), Position = UDim2.new(0.5, -200, 0.5, -170), BackgroundColor3 = C.bg, BorderSizePixel = 0, ClipsDescendants = true}, AUTH_GUI)
+    corner(win, 12); local ws = stroke(win, C.accent, 1.5); gradient(ws, C.accent, C.accent2, 45)
+    local hdr = new("Frame", {Size = UDim2.new(1, 0, 0, 44), BackgroundColor3 = C.panel, BorderSizePixel = 0}, win); corner(hdr, 12)
+    new("Frame", {Size = UDim2.new(1, 0, 0, 12), Position = UDim2.new(0, 0, 1, -12), BackgroundColor3 = C.panel, BorderSizePixel = 0}, hdr)
+    new("TextLabel", {Size = UDim2.new(1, -20, 1, 0), Position = UDim2.new(0, 16, 0, 0), BackgroundTransparency = 1, Text = "SENTSCRIPT // AUTH", Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left}, hdr)
+    new("TextLabel", {Size = UDim2.new(1, -32, 0, 58), Position = UDim2.new(0, 16, 0, 54), BackgroundTransparency = 1, Text = "Keys expire after 12 hours.\nGet a free key at:\njnkie.com/get-key/sentscript/Arsenal", Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = C.accent2, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true}, win)
+    local ibg = new("Frame", {Size = UDim2.new(1, -32, 0, 36), Position = UDim2.new(0, 16, 0, 120), BackgroundColor3 = C.panel, BorderSizePixel = 0}, win); corner(ibg, 8)
+    local input = new("TextBox", {Size = UDim2.new(1, -16, 1, 0), Position = UDim2.new(0, 8, 0, 0), BackgroundTransparency = 1, Text = "", PlaceholderText = "Paste your 12-hour key...", Font = Enum.Font.GothamSemibold, TextSize = 13, TextColor3 = C.text, PlaceholderColor3 = C.muted, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left}, ibg)
+    local status = new("TextLabel", {Size = UDim2.new(1, -32, 0, 22), Position = UDim2.new(0, 16, 0, 164), BackgroundTransparency = 1, Text = "", Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Center}, win)
+    local dbgLabel = new("TextLabel", {Size = UDim2.new(1, -32, 0, 16), Position = UDim2.new(0, 16, 0, 270), BackgroundTransparency = 1, Text = "", Font = Enum.Font.Gotham, TextSize = 9, TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Center}, win)
+    local brow = new("Frame", {Size = UDim2.new(1, -32, 0, 34), Position = UDim2.new(0, 16, 0, 194), BackgroundTransparency = 1}, win)
+    new("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder}, brow)
+    local vBtn = new("TextButton", {Size = UDim2.new(0.5, -4, 1, 0), BackgroundColor3 = C.accent, Text = "VERIFY KEY", Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = C.text, BorderSizePixel = 0, AutoButtonColor = false}, brow); corner(vBtn, 8)
+    local cBtn = new("TextButton", {Size = UDim2.new(0.5, -4, 1, 0), BackgroundColor3 = C.panel, Text = "COPY LINK", Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = C.text, BorderSizePixel = 0, AutoButtonColor = false}, brow); corner(cBtn, 8)
+    new("TextLabel", {Size = UDim2.new(1, -32, 0, 18), Position = UDim2.new(0, 16, 0, 236), BackgroundTransparency = 1, Text = "Session lasts 12 hours from activation.", Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = C.warning, TextXAlignment = Enum.TextXAlignment.Center}, win)
+    vBtn.MouseEnter:Connect(function() TweenService:Create(vBtn, TweenInfo.new(0.15), {BackgroundColor3 = C.accent2}):Play() end)
+    vBtn.MouseLeave:Connect(function() TweenService:Create(vBtn, TweenInfo.new(0.15), {BackgroundColor3 = C.accent}):Play() end)
+    cBtn.MouseEnter:Connect(function() TweenService:Create(cBtn, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(34, 34, 44)}):Play() end)
+    cBtn.MouseLeave:Connect(function() TweenService:Create(cBtn, TweenInfo.new(0.15), {BackgroundColor3 = C.panel}):Play() end)
+    cBtn.MouseButton1Click:Connect(function() if setclipboard then setclipboard(KEY_LINK); status.Text = "Link copied!"; status.TextColor3 = C.success; task.delay(2, function() if status.Parent then status.Text = "" end end) else status.Text = "Clipboard unavailable"; status.TextColor3 = C.danger end end)
+    local busy = false
+    local function tryVerify()
+        if busy then return end
+        local k = input.Text:gsub("%s+", "")
+        if #k < 4 then status.Text = "Key too short"; status.TextColor3 = C.danger; return end
+        busy = true; vBtn.Text = "VERIFYING..."; vBtn.BackgroundColor3 = C.muted; status.Text = "Verifying with jnkie..."; status.TextColor3 = C.accent2; dbgLabel.Text = "Check console [F9]"
+        task.spawn(function()
+            local valid, msg = verifyKey(k); busy = false
+            if not AUTH_GUI or not AUTH_GUI.Parent then return end
+            if valid then
+                storeKey(k); local h, m = timeLeft(); status.Text = string.format("%s | %dh %dm left", msg, h, m); status.TextColor3 = C.success; vBtn.Text = "ACTIVATED"; vBtn.BackgroundColor3 = C.success; dbgLabel.Text = ""
+                task.wait(1); if AUTH_GUI then AUTH_GUI:Destroy(); AUTH_GUI = nil end; if callback then callback(true) end
+            else
+                status.Text = msg; status.TextColor3 = C.danger; vBtn.Text = "VERIFY KEY"; vBtn.BackgroundColor3 = C.accent; dbgLabel.Text = "Check console [F9]"
+            end
+        end)
+    end
+    vBtn.MouseButton1Click:Connect(tryVerify)
+    input.FocusLost:Connect(function(enter) if enter then tryVerify() end end)
+    win.Size = UDim2.fromOffset(400, 0); win.BackgroundTransparency = 1
+    TweenService:Create(win, TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Size = UDim2.fromOffset(400, 340), BackgroundTransparency = 0}):Play()
+    task.wait(0.1); loadKey()
+    if SAVED_KEY and not keyExpired() then input.Text = SAVED_KEY; local h, m = timeLeft(); status.Text = string.format("Saved key active. %dh %dm left.", h, m); status.TextColor3 = C.success
+    elseif SAVED_KEY and keyExpired() then status.Text = "Saved key expired. Get a new one."; status.TextColor3 = C.warning; wipeKey() end
+end
+
+-- ==================== MAIN UI ====================
+local function buildMainUI()
+    local gui = new("ScreenGui", {Name = "SentScriptUI", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling}, parentGui)
+    local win = new("Frame", {Name = "Main", Size = UDim2.fromOffset(520, 480), Position = UDim2.new(0.5, -260, 0.5, -240), BackgroundColor3 = C.bg, BorderSizePixel = 0, ClipsDescendants = true}, gui)
+    corner(win, 12); local wStk = stroke(win, C.accent, 1.5); gradient(wStk, C.accent, C.accent2, 45)
+    local top = new("Frame", {Size = UDim2.new(1, 0, 0, 44), BackgroundColor3 = C.panel, BorderSizePixel = 0}, win); corner(top, 12)
+    new("Frame", {Size = UDim2.new(1, 0, 0, 12), Position = UDim2.new(0, 0, 1, -12), BackgroundColor3 = C.panel, BorderSizePixel = 0}, top)
+    local glow = new("Frame", {Size = UDim2.new(0, 4, 0, 22), Position = UDim2.new(0, 16, 0.5, -11), BackgroundColor3 = C.accent, BorderSizePixel = 0}, top); corner(glow, 2)
+    new("TextLabel", {Size = UDim2.new(0, 230, 1, 0), Position = UDim2.new(0, 28, 0, 0), BackgroundTransparency = 1, Text = "SENTSCRIPT // ARSENAL", Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left}, top)
+    local expLbl = new("TextLabel", {Size = UDim2.new(0, 90, 1, 0), Position = UDim2.new(1, -130, 0, 0), BackgroundTransparency = 1, Text = "", Font = Enum.Font.GothamSemibold, TextSize = 11, TextColor3 = C.warning, TextXAlignment = Enum.TextXAlignment.Right}, top)
+    local closeBtn = new("TextButton", {Size = UDim2.fromOffset(28, 28), Position = UDim2.new(1, -36, 0.5, -14), BackgroundColor3 = C.panel, Text = "x", Font = Enum.Font.GothamBold, TextSize = 18, TextColor3 = C.muted, BorderSizePixel = 0, AutoButtonColor = false}, top); corner(closeBtn, 6)
+    closeBtn.MouseEnter:Connect(function() TweenService:Create(closeBtn, TweenInfo.new(0.15), {BackgroundColor3 = C.danger, TextColor3 = C.text}):Play() end)
+    closeBtn.MouseLeave:Connect(function() TweenService:Create(closeBtn, TweenInfo.new(0.15), {BackgroundColor3 = C.panel, TextColor3 = C.muted}):Play() end)
+    closeBtn.MouseButton1Click:Connect(function() if env.SkinPickerCleanup then pcall(env.SkinPickerCleanup); env.SkinPickerCleanup = nil end; TweenService:Create(win, TweenInfo.new(0.2, Enum.EasingStyle.Quad), {Size = UDim2.fromOffset(520, 0), BackgroundTransparency = 1}):Play(); task.wait(0.2); gui:Destroy() end)
+    local side = new("Frame", {Size = UDim2.new(0, 130, 1, -56), Position = UDim2.new(0, 10, 0, 50), BackgroundColor3 = C.panel, BorderSizePixel = 0}, win); corner(side, 10)
+    local tHold = new("Frame", {Size = UDim2.new(1, -12, 1, -12), Position = UDim2.new(0, 6, 0, 6), BackgroundTransparency = 1}, side)
+    new("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, tHold)
+    local cont = new("Frame", {Size = UDim2.new(1, -160, 1, -66), Position = UDim2.new(0, 146, 0, 50), BackgroundTransparency = 1, ClipsDescendants = true}, win)
+    local mini = false
+    local function setMini(s) mini = s; local ts = s and UDim2.fromOffset(520, 44) or UDim2.fromOffset(520, 480); if s then side.Visible = false; cont.Visible = false else task.wait(0.1); side.Visible = true; cont.Visible = true end; TweenService:Create(win, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Size = ts}):Play() end
+    local drag, dStart, sPos = false, nil, nil; local ltt = 0
+    top.InputBegan:Connect(function(inp) if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then drag = true; dStart = inp.Position; sPos = win.Position; inp.Changed:Connect(function() if inp.UserInputState == Enum.UserInputState.End then drag = false; if inp.UserInputType == Enum.UserInputType.Touch then if tick() - ltt < 0.2 then setMini(not mini) end; ltt = tick() end end end) end end)
+    UserInputService.InputChanged:Connect(function(inp) if drag and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then local d = inp.Position - dStart; win.Position = UDim2.new(sPos.X.Scale, sPos.X.Offset + d.X, sPos.Y.Scale, sPos.Y.Offset + d.Y) end end)
+    UserInputService.InputBegan:Connect(function(inp, gpe) if gpe then return end; if inp.KeyCode == Enum.KeyCode.K then setMini(not mini) end end)
+
+    -- TABS
+    local tabs = {}; local aTab = nil
+    local function makeTab(name)
+        local btn = new("TextButton", {Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = C.bg, Text = "  " .. name, Font = Enum.Font.GothamSemibold, TextSize = 13, TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Left, BorderSizePixel = 0, AutoButtonColor = false}, tHold); corner(btn, 8)
+        local bar = new("Frame", {Size = UDim2.new(0, 3, 0, 0), Position = UDim2.new(0, 0, 0.5, 0), BackgroundColor3 = C.accent, BorderSizePixel = 0}, btn); corner(bar, 2)
+        local page = new("ScrollingFrame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 6, ScrollBarImageColor3 = C.accent, CanvasSize = UDim2.new(0, 0, 0, 0), Visible = false, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, AutomaticCanvasSize = Enum.AutomaticSize.Y}, cont)
+        new("UIListLayout", {Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder}, page)
+        new("UIPadding", {PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 16), PaddingRight = UDim.new(0, 12)}, page)
+        btn.MouseEnter:Connect(function() if aTab ~= name then TweenService:Create(btn, TweenInfo.new(0.15), {BackgroundColor3 = C.panel, TextColor3 = C.text}):Play() end end)
+        btn.MouseLeave:Connect(function() if aTab ~= name then TweenService:Create(btn, TweenInfo.new(0.15), {BackgroundColor3 = C.bg, TextColor3 = C.muted}):Play() end end)
+        tabs[name] = {btn = btn, bar = bar, page = page}
+        btn.MouseButton1Click:Connect(function() if aTab == name then return end; for n, t in pairs(tabs) do if n == name then t.page.Visible = true; TweenService:Create(t.btn, TweenInfo.new(0.2), {BackgroundColor3 = C.accent, TextColor3 = C.text}):Play(); TweenService:Create(t.bar, TweenInfo.new(0.2), {Size = UDim2.new(0, 3, 0.6, 0)}):Play(); t.page.Position = UDim2.fromOffset(12, 0); TweenService:Create(t.page, TweenInfo.new(0.2, Enum.EasingStyle.Quad), {Position = UDim2.fromOffset(0, 0)}):Play() else t.page.Visible = false; t.page.CanvasPosition = Vector2.zero; TweenService:Create(t.btn, TweenInfo.new(0.15), {BackgroundColor3 = C.bg, TextColor3 = C.muted}):Play(); TweenService:Create(t.bar, TweenInfo.new(0.15), {Size = UDim2.new(0, 3, 0, 0)}):Play() end end; aTab = name end)
+        return page
+    end
+
+    -- WIDGETS
+    local function addSection(pg, txt) return new("TextLabel", {Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, Text = txt, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = C.accent2, TextXAlignment = Enum.TextXAlignment.Left}, pg) end
+    local function addToggle(pg, lbl, def, cb)
+        local row = new("Frame", {Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = C.panel, BorderSizePixel = 0}, pg); corner(row, 8)
+        new("TextLabel", {Size = UDim2.new(1, -60, 1, 0), Position = UDim2.fromOffset(12, 0), BackgroundTransparency = 1, Text = lbl, Font = Enum.Font.Gotham, TextSize = 13, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left}, row)
+        local trk = new("Frame", {Size = UDim2.fromOffset(36, 18), Position = UDim2.new(1, -48, 0.5, -9), BackgroundColor3 = def and C.accent or C.bg, BorderSizePixel = 0}, row); corner(trk, 9)
+        local knb = new("Frame", {Size = UDim2.fromOffset(14, 14), Position = def and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7), BackgroundColor3 = C.text, BorderSizePixel = 0}, trk); corner(knb, 7)
+        local st = def; local b = new("TextButton", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = ""}, row)
+        b.MouseButton1Click:Connect(function() st = not st; TweenService:Create(trk, TweenInfo.new(0.15), {BackgroundColor3 = st and C.accent or C.bg}):Play(); TweenService:Create(knb, TweenInfo.new(0.15, Enum.EasingStyle.Quad), {Position = st and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)}):Play(); if cb then cb(st) end end)
+        return {set = function(v) st = v end, get = function() return st end}
+    end
+    local function addSlider(pg, lbl, mn, mx, def, cb, decimals)
+        decimals = decimals or 0
+        local row = new("Frame", {Size = UDim2.new(1, 0, 0, 46), BackgroundColor3 = C.panel, BorderSizePixel = 0}, pg); corner(row, 8)
+        new("TextLabel", {Size = UDim2.new(1, -70, 0, 20), Position = UDim2.fromOffset(12, 4), BackgroundTransparency = 1, Text = lbl, Font = Enum.Font.Gotham, TextSize = 13, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left}, row)
+        local vl = new("TextLabel", {Size = UDim2.fromOffset(50, 20), Position = UDim2.new(1, -62, 0, 4), BackgroundTransparency = 1, Text = tostring(def), Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.accent2, TextXAlignment = Enum.TextXAlignment.Right}, row)
+        local bar = new("Frame", {Size = UDim2.new(1, -24, 0, 6), Position = UDim2.new(0, 12, 1, -16), BackgroundColor3 = C.bg, BorderSizePixel = 0}, row); corner(bar, 3)
+        local fill = new("Frame", {Size = UDim2.new((def - mn) / (mx - mn), 0, 1, 0), BackgroundColor3 = C.accent, BorderSizePixel = 0}, bar); corner(fill, 3); gradient(fill, C.accent, C.accent2, 0)
+        local drg = false
+        local function upd(x)
+            local rel = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+            local raw = mn + (mx - mn) * rel
+            local val
+            if decimals > 0 then local mult = 10 ^ decimals; val = math.floor(raw * mult + 0.5) / mult
+            else val = math.floor(raw + 0.5) end
+            fill.Size = UDim2.new(rel, 0, 1, 0); vl.Text = tostring(val)
+            if cb then cb(val) end
+        end
+        local grb = new("TextButton", {Size = UDim2.new(1, 0, 1, 14), BackgroundTransparency = 1, Text = ""}, bar)
+        grb.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drg = true; upd(i.Position.X) end end)
+        UserInputService.InputChanged:Connect(function(i) if drg and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then upd(i.Position.X) end end)
+        UserInputService.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then drg = false end end)
+    end
+    local function addButton(pg, lbl, col, cb) local b = new("TextButton", {Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = col or C.panel, Text = lbl, Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = C.text, BorderSizePixel = 0, AutoButtonColor = false}, pg); corner(b, 8); b.MouseEnter:Connect(function() TweenService:Create(b, TweenInfo.new(0.15), {BackgroundColor3 = col or C.accent}):Play() end); b.MouseLeave:Connect(function() TweenService:Create(b, TweenInfo.new(0.15), {BackgroundColor3 = C.panel}):Play() end); b.MouseButton1Click:Connect(cb); return b end
+
+    -- SKINS
+    local skinTgts = {}; local skinConns = {}; local DEF_SKIN = "(equipped)"
+    local function getThumb(nm, fld) local o = fld:FindFirstChild(nm); if not o then return nil end; local t = o:FindFirstChild("Thumbnail") or o:FindFirstChild("Preview") or o:FindFirstChild("Icon"); if t then if t:IsA("Decal") or t:IsA("Texture") then return t.Texture end; if t:IsA("ImageLabel") then return t.Image end end; local d = o:FindFirstChildWhichIsA("Decal") or o:FindFirstChildWhichIsA("Texture"); if d then return d.Texture end; local im = o:FindFirstChildWhichIsA("ImageLabel"); if im then return im.Image end; local iv = o:FindFirstChildWhichIsA("StringValue") or o:FindFirstChildWhichIsA("IntValue"); if iv then local id = tonumber(iv.Value) or iv.Value; if type(id) == "number" then return "rbxassetid://" .. tostring(id) end; if type(id) == "string" and string.match(id, "^%d+$") then return "rbxassetid://" .. id end end; return nil end
+    local function addSkinGrid(pg, tgt) local box = new("Frame", {Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1}, pg); local grd = new("UIGridLayout", {CellSize = UDim2.fromOffset(72, 82), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder, FillDirectionMaxCells = 4}, box); local nms = {}; for _, it in ipairs(tgt.folder:GetChildren()) do if it:IsA("ModuleScript") or it:IsA("Folder") or it:IsA("StringValue") or it:IsA("Model") then table.insert(nms, it.Name) end end; table.sort(nms); local sel = nil; local db = new("TextButton", {Size = UDim2.fromOffset(72, 82), BackgroundColor3 = C.panel, Text = "", BorderSizePixel = 0, AutoButtonColor = false}, box); corner(db, 8); local ds = stroke(db, C.accent, 2); ds.Enabled = false; new("TextLabel", {Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = DEF_SKIN, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = C.muted, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center}, db); db.MouseEnter:Connect(function() if sel ~= db then TweenService:Create(db, TweenInfo.new(0.1), {BackgroundColor3 = Color3.fromRGB(34, 34, 44)}):Play() end end); db.MouseLeave:Connect(function() if sel ~= db then TweenService:Create(db, TweenInfo.new(0.1), {BackgroundColor3 = C.panel}):Play() end end); db.MouseButton1Click:Connect(function() if sel then local s = sel:FindFirstChildWhichIsA("UIStroke"); if s then s.Enabled = false end; TweenService:Create(sel, TweenInfo.new(0.1), {BackgroundColor3 = C.panel}):Play() end; sel = db; ds.Enabled = true; if tgt.choice then tgt.choice = nil; tgt.value.Value = tgt.original end end); for _, sn in ipairs(nms) do local cd = new("TextButton", {Size = UDim2.fromOffset(72, 82), BackgroundColor3 = C.panel, Text = "", BorderSizePixel = 0, AutoButtonColor = false}, box); corner(cd, 8); local ss = stroke(cd, C.accent, 2); ss.Enabled = false; local ta = getThumb(sn, tgt.folder); if ta then new("ImageLabel", {Size = UDim2.new(1, -8, 0, 52), Position = UDim2.new(0, 4, 0, 4), BackgroundTransparency = 1, Image = ta, ScaleType = Enum.ScaleType.Crop}, cd) else new("TextLabel", {Size = UDim2.new(1, -8, 0, 52), Position = UDim2.new(0, 4, 0, 4), BackgroundTransparency = 1, Text = "?", Font = Enum.Font.GothamBold, TextSize = 24, TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center}, cd) end; new("TextLabel", {Size = UDim2.new(1, -4, 0, 22), Position = UDim2.new(0, 2, 1, -24), BackgroundTransparency = 1, Text = sn, Font = Enum.Font.Gotham, TextSize = 9, TextColor3 = C.text, TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center}, cd); cd.MouseEnter:Connect(function() if sel ~= cd then TweenService:Create(cd, TweenInfo.new(0.1), {BackgroundColor3 = Color3.fromRGB(34, 34, 44)}):Play() end end); cd.MouseLeave:Connect(function() if sel ~= cd then TweenService:Create(cd, TweenInfo.new(0.1), {BackgroundColor3 = C.panel}):Play() end end); cd.MouseButton1Click:Connect(function() if sel then local s = sel:FindFirstChildWhichIsA("UIStroke"); if s then s.Enabled = false end; TweenService:Create(sel, TweenInfo.new(0.1), {BackgroundColor3 = C.panel}):Play() end; sel = cd; ss.Enabled = true; tgt.choice = sn; tgt.value.Value = sn end) end; grd:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function() box.Size = UDim2.new(1, 0, 0, grd.AbsoluteContentSize.Y) end); box.Size = UDim2.new(1, 0, 0, grd.AbsoluteContentSize.Y) end
+    local function initSkins() local data = LocalPlayer:FindFirstChild("Data"); if not data then return end; local defs = {{lbl = "Characters", vo = data:FindFirstChild("Character"), fld = ReplicatedStorage:FindFirstChild("Characters")}, {lbl = "Character Arms", vo = data:FindFirstChild("Skin"), fld = ReplicatedStorage:FindFirstChild("Viewmodels") and ReplicatedStorage.Viewmodels:FindFirstChild("Arms")}, {lbl = "Weapon Skins", vo = LocalPlayer:FindFirstChild("Equipped"), fld = ReplicatedStorage:FindFirstChild("Skins")}, {lbl = "Melee Skins", vo = data:FindFirstChild("Melee"), fld = ReplicatedStorage:FindFirstChild("Melees")}}; for _, d in ipairs(defs) do if d.vo and d.fld then table.insert(skinTgts, {label = d.lbl, value = d.vo, folder = d.fld, original = d.vo.Value, choice = nil}) end end end
+    local function restoreSkin(t) t.choice = nil; t.value.Value = t.original end
+    local function cleanSkins() for _, c in ipairs(skinConns) do pcall(function() c:Disconnect() end) end; skinConns = {}; for _, t in ipairs(skinTgts) do restoreSkin(t) end; skinTgts = {} end
+
+    -- TEAM
+    local function isEnemy(plr) local mc = LocalPlayer.Character; local tc = plr.Character; if not mc or not tc then return false end; local mt = mc:GetAttribute("TeamColor"); local tt = tc:GetAttribute("TeamColor"); if mt and tt then return mt ~= tt end; if LocalPlayer.Team and plr.Team then return LocalPlayer.Team ~= plr.Team end; return true end
+
+    -- ESP
+    local espSet = {enabled = false, hitbox = true, skeleton = true, name = true, distance = true, color = C.accent, maxDist = 2000}
+    local ESP = {drawings = {}, connections = {}}
+    local function gDraw() return Drawing or (getgenv and getgenv().Drawing) or nil end
+    local function nDraw(cl, pr) local d = gDraw(); if not d then return nil end; local o = d.new(cl); for k, v in pairs(pr or {}) do o[k] = v end; o.Visible = false; return o end
+    local function clrESP() for _, s in pairs(ESP.drawings) do for k, v in pairs(s) do if k == "bones" then for _, b in pairs(v) do pcall(function() b:Remove() end) end else pcall(function() v:Remove() end) end end end; ESP.drawings = {} end
+    local SKEL = {{"Head","Torso"},{"Torso","HumanoidRootPart"},{"Torso","Left Arm"},{"Torso","Right Arm"},{"Torso","Left Leg"},{"Torso","Right Leg"}}
+    local function mkESP(ch) if not gDraw() or not ch:FindFirstChild("HumanoidRootPart") then return end; local s = {hitbox = nDraw("Square", {Thickness = 1.5, Filled = false}), name = nDraw("Text", {Size = 13, Center = true, Outline = true}), dist = nDraw("Text", {Size = 12, Center = true, Outline = true}), bones = {}}; for i = 1, #SKEL do s.bones[i] = nDraw("Line", {Thickness = 1.2}) end; ESP.drawings[ch] = s end
+    local function rmESP(ch) local s = ESP.drawings[ch]; if not s then return end; for k, v in pairs(s) do if k == "bones" then for _, b in pairs(v) do pcall(function() b:Remove() end) end else pcall(function() v:Remove() end) end end; ESP.drawings[ch] = nil end
+    task.spawn(function() while gui.Parent do for ch in pairs(ESP.drawings) do if not ch or not ch.Parent or not ch:FindFirstChild("HumanoidRootPart") or not ch:FindFirstChildOfClass("Humanoid") or ch:FindFirstChildOfClass("Humanoid").Health <= 0 then rmESP(ch) end end; task.wait(1) end end)
+    local function updESP()
+        local cam = Workspace.CurrentCamera; if not cam then return end; local org = cam.CFrame.Position
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr == LocalPlayer then continue end
+            local ch = plr.Character; if not ch or not ch:FindFirstChild("HumanoidRootPart") then continue end
+            if not espSet.enabled or not isEnemy(plr) then if ESP.drawings[ch] then for k, v in pairs(ESP.drawings[ch]) do if k == "bones" then for _, b in pairs(v) do b.Visible = false end else v.Visible = false end end end
+            else
+                if not ESP.drawings[ch] then mkESP(ch) end; local s = ESP.drawings[ch]; if not s then continue end
+                local root = ch.HumanoidRootPart; local dist = (root.Position - org).Magnitude
+                if dist > espSet.maxDist then for k, v in pairs(s) do if k == "bones" then for _, b in pairs(v) do b.Visible = false end else v.Visible = false end end
+                else
+                    local tp, on = cam:WorldToViewportPoint(root.Position + Vector3.new(0, 2.5, 0)); local bt = cam:WorldToViewportPoint(root.Position - Vector3.new(0, 2.5, 0)); local h = math.abs(tp.Y - bt.Y); local w = h * 0.55; local bx = tp.X - w / 2; local by = tp.Y
+                    if s.hitbox and espSet.hitbox then s.hitbox.Visible = on; s.hitbox.Position = Vector2.new(bx, by); s.hitbox.Size = Vector2.new(w, h); s.hitbox.Color = espSet.color elseif s.hitbox then s.hitbox.Visible = false end
+                    if s.name and espSet.name then s.name.Visible = on; s.name.Position = Vector2.new(tp.X, by - 14); s.name.Text = plr.Name; s.name.Color = C.text elseif s.name then s.name.Visible = false end
+                    if s.dist and espSet.distance then s.dist.Visible = on; s.dist.Position = Vector2.new(tp.X, bt.Y + 4); s.dist.Text = string.format("[%d]", math.floor(dist)); s.dist.Color = C.muted elseif s.dist then s.dist.Visible = false end
+                    if s.bones and espSet.skeleton then for i, pr in ipairs(SKEL) do local ln = s.bones[i]; if not ln then continue end; local a = ch:FindFirstChild(pr[1]); local b = ch:FindFirstChild(pr[2]); if a and b and a:IsA("BasePart") and b:IsA("BasePart") then local p1, o1 = cam:WorldToViewportPoint(a.Position); local p2, o2 = cam:WorldToViewportPoint(b.Position); if o1 and o2 then ln.Visible = on; ln.From = Vector2.new(p1.X, p1.Y); ln.To = Vector2.new(p2.X, p2.Y); ln.Color = espSet.color else ln.Visible = false end else ln.Visible = false end end else if s.bones then for _, l in pairs(s.bones) do l.Visible = false end end end
+                end
+            end
+        end
+    end
+    local function espWatch() ESP.connections = {}; for _, plr in ipairs(Players:GetPlayers()) do if plr ~= LocalPlayer then table.insert(ESP.connections, plr.CharacterAdded:Connect(function(c) task.wait(0.5); mkESP(c) end)); if plr.Character then mkESP(plr.Character) end; table.insert(ESP.connections, plr.CharacterRemoving:Connect(function(c) rmESP(c) end)) end end; table.insert(ESP.connections, Players.PlayerRemoving:Connect(function(plr) if plr.Character then rmESP(plr.Character) end end)) end
+
+    -- AIMBOT (v3.9 — Hold E or RMB to aim, free look otherwise)
+    local aimSet = {enabled = false, fov = 150, smooth = 0.25, maxDist = 500, visible = true, showFov = false, key = Enum.KeyCode.E, useRMB = true}
+    local fovC = nil
+    local aimKeyHeld = false
+    local aimRMBHeld = false
+
+    UserInputService.InputBegan:Connect(function(i, g)
+        if g then return end
+        if i.KeyCode == aimSet.key then aimKeyHeld = true end
+        if i.UserInputType == Enum.UserInputType.MouseButton2 then aimRMBHeld = true end
+    end)
+    UserInputService.InputEnded:Connect(function(i)
+        if i.KeyCode == aimSet.key then aimKeyHeld = false end
+        if i.UserInputType == Enum.UserInputType.MouseButton2 then aimRMBHeld = false end
+    end)
+
+    local function updFov()
+        if not aimSet.showFov or not aimSet.enabled then if fovC then fovC.Visible = false end; return end
+        if not fovC then fovC = nDraw("Circle", {Thickness = 1, Filled = false}) end
+        if fovC then local cam = Workspace.CurrentCamera; if cam then local vp = cam.ViewportSize; fovC.Visible = true; fovC.Position = Vector2.new(vp.X / 2, vp.Y / 2); fovC.Radius = aimSet.fov; fovC.Color = Color3.fromRGB(255, 255, 255) end end
+    end
+
+    local function closestTgt()
+        local cam = Workspace.CurrentCamera; if not cam then return nil end
+        local vp = cam.ViewportSize; local ctr = Vector2.new(vp.X / 2, vp.Y / 2); local cl = nil; local ds = aimSet.fov
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr == LocalPlayer or not isEnemy(plr) then continue end
+            local ch = plr.Character; if not ch then continue end
+            local hd = ch:FindFirstChild("Head"); local hm = ch:FindFirstChildOfClass("Humanoid")
+            if not hd or not hm or hm.Health <= 0 then continue end
+            local wd = (hd.Position - cam.CFrame.Position).Magnitude; if wd > aimSet.maxDist then continue end
+            local sc, ons = cam:WorldToViewportPoint(hd.Position); if not ons then continue end
+            local sd = (Vector2.new(sc.X, sc.Y) - ctr).Magnitude; if sd >= ds then continue end
+            local cs = true
+            if aimSet.visible then
+                local rp = RaycastParams.new(); rp.FilterType = Enum.RaycastFilterType.Exclude
+                rp.FilterDescendantsInstances = {LocalPlayer.Character, cam, Workspace:FindFirstChild("Ray_Ignore")}
+                local res = Workspace:Raycast(cam.CFrame.Position, hd.Position - cam.CFrame.Position, rp)
+                if res and res.Instance and not res.Instance:IsDescendantOf(ch) then cs = false end
+            end
+            if cs then cl = hd; ds = sd end
+        end
+        return cl
+    end
+
+    local function aimLoop()
+        updFov()
+        if not aimSet.enabled then return end
+        -- Must hold E or RMB to aim — release to look freely
+        local active = aimKeyHeld or (aimSet.useRMB and aimRMBHeld)
+        if not active then return end
+        local tgt = closestTgt()
+        if not tgt then return end
+        local cam = Workspace.CurrentCamera; if not cam then return end
+        local vp = cam.ViewportSize; local ctr = Vector2.new(vp.X / 2, vp.Y / 2)
+        local sp, ons = cam:WorldToViewportPoint(tgt.Position); if not ons then return end
+        local dl = Vector2.new(sp.X - ctr.X, sp.Y - ctr.Y)
+        if dl.Magnitude < 2 then return end
+        local sf = math.clamp(aimSet.smooth, 0.01, 1)
+        local mx = dl.X * sf
+        local my = dl.Y * sf
+        if mousemoverel then
+            mousemoverel(mx, my)
+        else
+            cam.CFrame = cam.CFrame:Lerp(CFrame.new(cam.CFrame.Position, tgt.Position), sf)
+        end
+    end
+
+    -- MOVEMENT
+    local mvSet = {speedOn = false, speed = 16, jumpOn = false, jump = 50, fly = false, flySpd = 50}
+    local flyConn = nil; local bv = nil; local bg = nil; local flying = false
+    RunService.RenderStepped:Connect(function() local ch = LocalPlayer.Character; if not ch then return end; local hm = ch:FindFirstChildOfClass("Humanoid"); if not hm or mvSet.fly then return end; hm.WalkSpeed = mvSet.speedOn and mvSet.speed or 16; if mvSet.jumpOn then hm.UseJumpPower = true; hm.JumpPower = mvSet.jump end end)
+    local function stopFly() flying = false; if flyConn then flyConn:Disconnect(); flyConn = nil end; local ch = LocalPlayer.Character; if not ch then return end; local r = ch:FindFirstChild("HumanoidRootPart"); if r then if bv then bv:Destroy(); bv = nil end; if bg then bg:Destroy(); bg = nil end end; local hm = ch:FindFirstChildOfClass("Humanoid"); if hm then hm.PlatformStand = false end end
+    local function startFly() local ch = LocalPlayer.Character; if not ch then return end; local r = ch:FindFirstChild("HumanoidRootPart"); local hm = ch:FindFirstChildOfClass("Humanoid"); if not r or not hm then return end; flying = true; hm.PlatformStand = true; bv = new("BodyVelocity", {P = Vector3.new(1e4, 1e4, 1e4), MaxForce = Vector3.new(1e4, 1e4, 1e4), Velocity = Vector3.zero}, r); bg = new("BodyGyro", {P = 1e4, MaxTorque = Vector3.new(1e4, 1e4, 1e4), CFrame = r.CFrame}, r); flyConn = RunService.RenderStepped:Connect(function() if not flying or not r or not bv or not bg then return end; local cam = Workspace.CurrentCamera; local md = Vector3.zero; if UserInputService:IsKeyDown(Enum.KeyCode.W) then md = md + cam.CFrame.LookVector end; if UserInputService:IsKeyDown(Enum.KeyCode.S) then md = md - cam.CFrame.LookVector end; if UserInputService:IsKeyDown(Enum.KeyCode.A) then md = md - cam.CFrame.RightVector end; if UserInputService:IsKeyDown(Enum.KeyCode.D) then md = md + cam.CFrame.RightVector end; if UserInputService:IsKeyDown(Enum.KeyCode.Space) then md = md + Vector3.new(0, 1, 0) end; if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then md = md - Vector3.new(0, 1, 0) end; bv.Velocity = md * mvSet.flySpd; bg.CFrame = cam.CFrame end) end
+    local function setFly(e) mvSet.fly = e; if e then startFly() else stopFly() end end
+
+    -- BUILD TABS
+    local pVis = makeTab("Visual"); local pESP = makeTab("ESP"); local pCom = makeTab("Combat"); local pMv = makeTab("Movement"); local pSk = makeTab("Skins"); local pMi = makeTab("Misc")
+
+    addSection(pMv, "HUMANOID")
+    addToggle(pMv, "Enable Speed", false, function(v) mvSet.speedOn = v end)
+    addSlider(pMv, "WalkSpeed", 16, 500, 16, function(v) mvSet.speed = v end)
+    addToggle(pMv, "Enable Jump", false, function(v) mvSet.jumpOn = v end)
+    addSlider(pMv, "JumpPower", 50, 500, 50, function(v) mvSet.jump = v end)
+    addSection(pMv, "FLY")
+    addToggle(pMv, "Enable Fly", false, function(v) setFly(v) end)
+    addSlider(pMv, "Fly Speed", 10, 500, 50, function(v) mvSet.flySpd = v end)
+
+    addSection(pCom, "AIMBOT -- Hold E / RMB to aim")
+    addToggle(pCom, "Enable Aimbot", false, function(v) aimSet.enabled = v end)
+    addToggle(pCom, "Show FOV Circle", false, function(v) aimSet.showFov = v end)
+    addSlider(pCom, "FOV", 10, 500, 150, function(v) aimSet.fov = v end)
+    addSlider(pCom, "Smoothness", 0.01, 1, 0.25, function(v) aimSet.smooth = v end, 2)
+    addSlider(pCom, "Max Distance", 50, 1000, 500, function(v) aimSet.maxDist = v end)
+    addToggle(pCom, "Visible Check", true, function(v) aimSet.visible = v end)
+
+    addSection(pESP, "PLAYER ESP")
+    addToggle(pESP, "Enable ESP", false, function(v) espSet.enabled = v end)
+    addToggle(pESP, "Hitbox", true, function(v) espSet.hitbox = v end)
+    addToggle(pESP, "Skeleton", true, function(v) espSet.skeleton = v end)
+    addToggle(pESP, "Name", true, function(v) espSet.name = v end)
+    addToggle(pESP, "Distance", true, function(v) espSet.distance = v end)
+    addSection(pESP, "RANGE")
+    addSlider(pESP, "Max Distance", 100, 5000, 2000, function(v) espSet.maxDist = v end)
+    addSection(pESP, "COLOR")
+    addButton(pESP, "Cycle Accent Color", C.accent, function() espSet.color = Color3.fromHSV(math.random(), 0.7, 1) end)
+
+    addSection(pVis, "VISUAL TWEAKS")
+    addToggle(pVis, "Fullbright", false, function(v) if v then if not Lighting:FindFirstChild("SentBright") then new("ColorCorrectionEffect", {Name = "SentBright", Brightness = 0.5, Contrast = 0.1}, Lighting) end; Lighting.Ambient = Color3.fromRGB(200, 200, 200); Lighting.OutdoorAmbient = Color3.fromRGB(200, 200, 200) else local b = Lighting:FindFirstChild("SentBright"); if b then b:Destroy() end; Lighting.Ambient = Color3.fromRGB(0, 0, 0); Lighting.OutdoorAmbient = Color3.fromRGB(128, 128, 128) end end)
+    addToggle(pVis, "Remove Fog", false, function(v) Lighting.FogEnd = v and math.huge or 100000; Lighting.FogStart = v and math.huge or 0 end)
+
+    addSection(pSk, "SKIN CHANGER")
+    task.spawn(function() initSkins(); for _, t in ipairs(skinTgts) do addSection(pSk, t.label); addSkinGrid(pSk, t); local c = t.value.Changed:Connect(function(nv) if t.choice and nv ~= t.choice then t.original = nv; t.value.Value = t.choice elseif not t.choice then t.original = nv end end); table.insert(skinConns, c) end; if #skinTgts == 0 then addSection(pSk, "Waiting for character data...") end end)
+    addButton(pSk, "Reset All Skins", C.danger, function() for _, t in ipairs(skinTgts) do restoreSkin(t) end end)
+
+    addSection(pMi, "AUTH  [jnkie #1222444]")
+    new("TextLabel", {Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, Text = "Service: " .. JNKIE_SERVICE .. " | Owner: " .. JNKIE_IDENTIFIER, Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Left}, pMi)
+    local expMi = new("TextLabel", {Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, Text = "", Font = Enum.Font.GothamSemibold, TextSize = 11, TextColor3 = C.warning, TextXAlignment = Enum.TextXAlignment.Left}, pMi)
+    addButton(pMi, "Change Key", C.panel, function() wipeKey(); cleanSkins(); gui:Destroy(); showAuthGUI(function(ok) if ok then buildMainUI() end end) end)
+    addButton(pMi, "Unload Script", C.danger, function() stopFly(); cleanSkins(); if fovC then pcall(function() fovC:Remove() end) end; for _, c in ipairs(ESP.connections) do pcall(function() c:Disconnect() end) end; clrESP(); gui:Destroy() end)
+    addSection(pMi, "INFO")
+    new("TextLabel", {Size = UDim2.new(1, 0, 0, 60), BackgroundColor3 = C.panel, Text = "  SentScript // Arsenal v3.9\n  Hold E/RMB=aim | Release=free look\n  Decimal slider | Fixed expiry | 6 tabs", Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true, BorderSizePixel = 0}, pMi)
+
+    task.spawn(function() while gui and gui.Parent do if keyExpired() then expLbl.Text = "EXPIRED"; expLbl.TextColor3 = C.danger; expMi.Text = "Key expired. Use Change Key."; expMi.TextColor3 = C.danger; task.wait(5); if gui and gui.Parent then gui:Destroy(); showAuthGUI(function(ok) if ok then buildMainUI() end end) end; break else local h, m, r = timeLeft(); expLbl.Text = string.format("%dh %dm", h, m); expMi.Text = string.format("Expires in %dh %dm | Key: %s...", h, m, SAVED_KEY and SAVED_KEY:sub(1, 8) or "none"); if r < 3600 then expLbl.TextColor3 = C.danger; expMi.TextColor3 = C.danger else expLbl.TextColor3 = C.warning; expMi.TextColor3 = C.warning end end; task.wait(30) end end)
+
+    local defaultTab = tabs["Skins"]; if defaultTab then defaultTab.page.Visible = true; defaultTab.btn.BackgroundColor3 = C.accent; defaultTab.btn.TextColor3 = C.text; defaultTab.bar.Size = UDim2.new(0, 3, 0.6, 0); aTab = "Skins" end
+    win.Size = UDim2.fromOffset(0, 0); win.BackgroundTransparency = 1; TweenService:Create(win, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Size = UDim2.fromOffset(520, 480), BackgroundTransparency = 0}):Play()
+    task.spawn(function() while gui and gui.Parent do TweenService:Create(glow, TweenInfo.new(1.2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {BackgroundColor3 = C.accent2}):Play(); task.wait(1.2); TweenService:Create(glow, TweenInfo.new(1.2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {BackgroundColor3 = C.accent}):Play(); task.wait(1.2) end end)
+    espWatch(); RunService.RenderStepped:Connect(updESP); RunService.RenderStepped:Connect(aimLoop)
+end
+
+-- ENTRY POINT
+task.spawn(function()
+    loadKey()
+    if SAVED_KEY and not keyExpired() then
+        local valid, _ = verifyKey(SAVED_KEY)
+        if valid then buildMainUI(); return else wipeKey() end
+    elseif SAVED_KEY and keyExpired() then
+        wipeKey()
+    end
+    showAuthGUI(function(ok) if ok then buildMainUI() end end)
+end)
